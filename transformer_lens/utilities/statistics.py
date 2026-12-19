@@ -95,6 +95,60 @@ def bootstrap_ci(
     return low.to(x.dtype), high.to(x.dtype)
 
 
+def ratio_of_means_bootstrap_ci(
+    numerator: torch.Tensor,
+    denominator: torch.Tensor,
+    *,
+    dim: int = -1,
+    confidence: float = 0.95,
+    n_resamples: int = 1000,
+    generator: Optional[torch.Generator] = None,
+    chunk_size: int = 256,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Paired percentile bootstrap of ``mean(numerator) / mean(denominator)`` along ``dim``.
+
+    Each resample draws one set of indices and applies it to both tensors, so an
+    example's numerator and denominator stay together. The two tensors must
+    broadcast; the result has their broadcast shape with ``dim`` removed.
+
+    A cell whose resampled denominator means do not stay away from zero (their
+    percentile interval at ``confidence`` contains 0) gets ``NaN`` for both
+    bounds: the ratio is unbounded there, and a percentile interval would
+    report an arbitrary finite range.
+    """
+    if not 0.0 < confidence < 1.0:
+        raise ValueError(f"confidence must be in (0, 1), got {confidence}")
+    if n_resamples < 1 or chunk_size < 1:
+        raise ValueError("n_resamples and chunk_size must be >= 1")
+    num, den = torch.broadcast_tensors(numerator, denominator)
+    num, den = _to_last(num, dim), _to_last(den, dim)
+    n = num.shape[-1]
+    if n < 1:
+        raise ValueError("cannot bootstrap an empty axis")
+    out_dtype = torch.promote_types(num.dtype, den.dtype)
+    work_dtype = torch.promote_types(out_dtype, torch.float32)
+    gen = generator if generator is not None else derive_generator(0)
+    ratios, den_means = [], []
+    for start in range(0, n_resamples, chunk_size):
+        count = min(chunk_size, n_resamples - start)
+        idx = torch.randint(0, n, (count, n), generator=gen).to(num.device)
+        num_mean = num[..., idx].to(work_dtype).mean(dim=-1)
+        den_mean = den[..., idx].to(work_dtype).mean(dim=-1)
+        ratios.append(num_mean / den_mean)
+        den_means.append(den_mean)
+    alpha = (1.0 - confidence) / 2.0
+    draws = torch.cat(ratios, dim=-1)
+    low = torch.quantile(draws, alpha, dim=-1)
+    high = torch.quantile(draws, 1.0 - alpha, dim=-1)
+    den_draws = torch.cat(den_means, dim=-1)
+    den_low = torch.quantile(den_draws, alpha, dim=-1)
+    den_high = torch.quantile(den_draws, 1.0 - alpha, dim=-1)
+    unbounded = (den_low <= 0) & (den_high >= 0)
+    low = torch.where(unbounded, torch.nan, low)
+    high = torch.where(unbounded, torch.nan, high)
+    return low.to(out_dtype), high.to(out_dtype)
+
+
 def sign_flip_permutation_pvalue(
     effects: torch.Tensor,
     *,

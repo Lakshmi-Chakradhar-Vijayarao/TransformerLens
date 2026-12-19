@@ -10,6 +10,7 @@ import torch
 from transformer_lens.utilities import (
     bootstrap_ci,
     derive_generator,
+    ratio_of_means_bootstrap_ci,
     sign_flip_permutation_pvalue,
     standard_error,
     statistics,
@@ -61,6 +62,50 @@ def test_bootstrap_ci_uses_the_resampled_axis_and_the_seed():
     assert torch.equal(again[0], lo_s) and torch.equal(again[1], hi_s)
     other = bootstrap_ci(small, n_resamples=500, generator=derive_generator(4))
     assert not torch.equal(other[0], lo_s)
+
+
+def test_ratio_of_means_bootstrap_ci_keeps_examples_paired():
+    # numerator = 0.5 * denominator per example: every paired resample has ratio 0.5,
+    # while resampling the two independently would spread the ratio out
+    denominator = torch.tensor([[0.2, 1.0, 3.0, 0.5, 2.0, 4.0, 0.1, 1.5]])
+    low, high = ratio_of_means_bootstrap_ci(0.5 * denominator, denominator, n_resamples=200)
+    torch.testing.assert_close(low, torch.tensor([0.5]))
+    torch.testing.assert_close(high, torch.tensor([0.5]))
+
+
+def test_ratio_of_means_bootstrap_ci_matches_a_manual_paired_resample():
+    torch.manual_seed(0)
+    numerator = torch.randn(3, 12, dtype=torch.float64) + 1.0
+    denominator = torch.rand(12, dtype=torch.float64) + 2.0
+    low, high = ratio_of_means_bootstrap_ci(
+        numerator, denominator, n_resamples=300, confidence=0.9, generator=derive_generator(7)
+    )
+    idx = torch.randint(0, 12, (300, 12), generator=derive_generator(7))
+    draws = numerator[:, idx].mean(-1) / denominator[idx].mean(-1)
+    torch.testing.assert_close(low, torch.quantile(draws, 0.05, dim=-1))
+    torch.testing.assert_close(high, torch.quantile(draws, 0.95, dim=-1))
+    assert low.dtype == torch.float64 and low.shape == (3,)
+    estimate = numerator.mean(-1) / denominator.mean()
+    assert (low <= estimate).all() and (estimate <= high).all()
+
+
+def test_ratio_of_means_bootstrap_ci_is_nan_when_the_denominator_can_be_zero():
+    numerator = torch.ones(2, 10)
+    denominator = torch.stack(
+        [torch.tensor([1.0, -1.0] * 5), torch.tensor([1.0, 1.2] * 5)]
+    )  # mean 0, then mean 1.1
+    low, high = ratio_of_means_bootstrap_ci(numerator, denominator, n_resamples=200)
+    assert low[0].isnan() and high[0].isnan()
+    assert low[1].isfinite() and high[1].isfinite()
+
+
+def test_ratio_of_means_bootstrap_ci_rejects_bad_arguments():
+    with pytest.raises(ValueError, match="empty axis"):
+        ratio_of_means_bootstrap_ci(torch.ones(2, 0), torch.ones(2, 0))
+    with pytest.raises(ValueError, match="confidence"):
+        ratio_of_means_bootstrap_ci(torch.ones(4), torch.ones(4), confidence=1.0)
+    with pytest.raises(TypeError, match="floating-point"):
+        ratio_of_means_bootstrap_ci(torch.ones(4, dtype=torch.long), torch.ones(4))
 
 
 def test_bootstrap_ci_matches_per_cell_loop_and_median():

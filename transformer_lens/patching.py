@@ -83,6 +83,7 @@ from transformer_lens.model_protocol import TransformerLensModel
 from transformer_lens.utilities.statistics import (
     bootstrap_ci,
     derive_generator,
+    ratio_of_means_bootstrap_ci,
     sign_flip_permutation_pvalue,
     standard_error,
 )
@@ -235,6 +236,58 @@ class PatchingResult:
             )
         clean = clean.reshape(corrupted.shape)
         return self._mask_invalid((self.values - corrupted) / (clean - corrupted))
+
+    def _recovery_terms(self, clean_baseline: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """``values - corrupted`` and ``clean - corrupted``, broadcast against each other."""
+        corrupted = self._broadcast_baseline()
+        baseline = self.baseline
+        assert baseline is not None  # _broadcast_baseline raised otherwise
+        clean = torch.as_tensor(clean_baseline, device=self.values.device)
+        if clean.shape != baseline.shape:
+            raise ValueError(
+                f"clean_baseline must match baseline shape {tuple(baseline.shape)}, "
+                f"got {tuple(clean.shape)}"
+            )
+        return self.values - corrupted, clean.reshape(corrupted.shape) - corrupted
+
+    def normalized_mean(self, clean_baseline: torch.Tensor) -> torch.Tensor:
+        """Recovery per cell as a ratio of batch means.
+
+        ``mean(values - corrupted) / mean(clean - corrupted)`` over the batch.
+        Unlike ``normalized(clean).mean(-1)``, a prompt whose clean and corrupted
+        metrics nearly coincide does not dominate the average; the result is
+        non-finite only when the mean denominator is zero.
+        """
+        self._require_per_example("normalized_mean")
+        numerator, denominator = self._recovery_terms(clean_baseline)
+        return self._mask_invalid(numerator.mean(dim=-1) / denominator.mean(dim=-1))
+
+    def normalized_mean_ci(
+        self,
+        clean_baseline: torch.Tensor,
+        *,
+        confidence: float = 0.95,
+        n_resamples: int = 1000,
+        seed: int = 0,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Paired percentile bootstrap interval of :meth:`normalized_mean` per cell.
+
+        Resamples prompts, keeping each prompt's patched, corrupted and clean
+        metrics together. ``NaN`` where the mean denominator is not bounded away
+        from zero; see
+        :func:`~transformer_lens.utilities.statistics.ratio_of_means_bootstrap_ci`.
+        """
+        self._require_per_example("normalized_mean_ci")
+        numerator, denominator = self._recovery_terms(clean_baseline)
+        low, high = ratio_of_means_bootstrap_ci(
+            numerator,
+            denominator,
+            dim=-1,
+            confidence=confidence,
+            n_resamples=n_resamples,
+            generator=derive_generator(seed, "bootstrap", "normalized_mean"),
+        )
+        return self._mask_invalid(low), self._mask_invalid(high)
 
     def bootstrap_ci(
         self,

@@ -231,6 +231,38 @@ def test_statistics_on_patching_result(batched):
     assert len(frame) == model.cfg.n_layers * 6 * 4
 
 
+def test_normalized_mean_is_a_ratio_of_batch_means(batched):
+    from transformer_lens.patching import get_act_patch_resid_pre
+
+    model, clean, corrupt, cache = batched
+    result = get_act_patch_resid_pre(
+        model, corrupt, cache, _per_example, reduce="none", baseline=True
+    )
+    with torch.no_grad():
+        corrupted_metric = _per_example(model(corrupt))
+        clean_metric = _per_example(model(clean))
+    expected = (result.values - corrupted_metric).mean(-1) / (
+        clean_metric - corrupted_metric
+    ).mean()
+    estimate = result.normalized_mean(clean_metric)
+    torch.testing.assert_close(estimate, expected, atol=1e-6, rtol=1e-6)
+    low, high = result.normalized_mean_ci(clean_metric, n_resamples=200, seed=1)
+    assert low.shape == high.shape == estimate.shape
+    finite = low.isfinite()
+    assert (low[finite] <= estimate[finite] + 1e-6).all()
+    assert (high[finite] >= estimate[finite] - 1e-6).all()
+    again = result.normalized_mean_ci(clean_metric, n_resamples=200, seed=1)
+    torch.testing.assert_close(again[0], low, rtol=0, atol=0, equal_nan=True)
+    torch.testing.assert_close(again[1], high, rtol=0, atol=0, equal_nan=True)
+    with pytest.raises(ValueError, match="match baseline shape"):
+        result.normalized_mean(clean_metric[:2])
+    reduced = get_act_patch_resid_pre(
+        model, corrupt, cache, _per_example, reduce="mean", baseline=True
+    )
+    with pytest.raises(ValueError, match="reduce='none'"):
+        reduced.normalized_mean_ci(clean_metric.mean())
+
+
 def test_flat_index_df_mode_keeps_examples(batched):
     from transformer_lens.patching import (
         generic_activation_patch,

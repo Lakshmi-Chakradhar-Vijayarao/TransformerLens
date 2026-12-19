@@ -66,6 +66,7 @@ from .statistics import (
     SuccessRateInterval,
     bootstrap_ci,
     derive_generator,
+    ratio_of_means_bootstrap_ci,
     sign_flip_permutation_pvalue,
     standard_error,
     success_rate_ci,
