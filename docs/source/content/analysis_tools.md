@@ -91,7 +91,9 @@ cell, so the per-example values are free. Pass a metric that returns a `[batch]`
 tensor and `reduce="none"` to keep them: the result is a `PatchingResult` whose
 `values` end in a batch axis, with `mean()`, `stderr()`, `bootstrap_ci()` and, when
 the sweep was run with `baseline=True`, `effect()` (patched minus unpatched
-corrupted run) and `permutation_pvalue()`. `reduce="mean"` averages a `[batch]`
+corrupted run), `permutation_pvalue()` and, given the clean run's metric,
+`normalized_mean()` (recovered fraction as a ratio of batch means) with its paired
+interval `normalized_mean_ci()`. `reduce="mean"` averages a `[batch]`
 metric back to the plain tensor the sweeps have always returned, and a mapping of
 metrics is evaluated on each patched forward so two metrics cost one sweep.
 
